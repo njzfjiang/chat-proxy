@@ -11,3 +11,5 @@ venv/
 web/node_modules/
 web/dist/
 benchmark_outputs/
+.env*
+venv-agent/
