@@ -22,6 +22,7 @@ from agent_canary.runner import (
     _jsonable,
     _validate_context_requirements,
 )
+from chat_proxy.retrieval_evidence import render_kmlog_results
 
 
 @pytest.fixture(autouse=True)
@@ -203,6 +204,7 @@ def test_context_preflight_requires_answer_bearing_visible_text():
         layer_status = {"kmlog_search": {"message_count": 1}}
 
     evidence = ContextEvidence(
+        visible_kmlog_excerpts={"kmlog:7553": "只有一个真的。"},
         messages=[
             {
                 "role": "system",
@@ -236,6 +238,9 @@ def test_context_preflight_accepts_locked_source_with_visible_evidence():
         layer_status = {"kmlog_search": {"message_count": 1}}
 
     evidence = ContextEvidence(
+        visible_kmlog_excerpts={
+            "kmlog:7553": "后来改稿这一段基本都删掉了。只有一个真的。匣中有门，心中有钥。"
+        },
         messages=[
             {
                 "role": "system",
@@ -262,6 +267,55 @@ def test_context_preflight_accepts_locked_source_with_visible_evidence():
         Trace(),
         evidence,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phrase_source", [10, 20])
+async def test_visible_evidence_must_come_from_locked_source(phrase_source):
+    target = "The answer-bearing sentence."
+    rendered, stats = render_kmlog_results(
+        [
+            {
+                "id": source_id,
+                "role": "user",
+                "conversation_title": "Historical conversation",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "matched_excerpt": target if source_id == phrase_source else "Other text.",
+            }
+            for source_id in (10, 20)
+        ],
+        total_chars=500,
+    )
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "messages": [{"role": "system", "content": rendered}],
+            "debug": {
+                "included_layers": ["kmlog_search"],
+                "source_ids": {"kmlog_search": ["kmlog:10", "kmlog:20"]},
+            },
+            "context_packet": {"components": [{
+                "name": "kmlog_search", "final_injected_ids": [10, 20],
+                "items": stats["items"],
+            }]},
+        })
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://proxy"
+    ) as client:
+        evidence, trace = await BuildContextClient(
+            "http://proxy", http_client=client,
+        ).retrieve(prompt="What happened?", conversation_id="canary-test")
+
+    case = {"required_source_ids": ["kmlog:10"]}
+    _validate_context_requirements(case, trace, evidence)
+    case["required_visible_text"] = [target]
+    if phrase_source == 10:
+        _validate_context_requirements(case, trace, evidence)
+    else:
+        with pytest.raises(RuntimeError, match="missing required visible text.*kmlog:10"):
+            _validate_context_requirements(case, trace, evidence)
+    assert "visible_kmlog_excerpts" not in evidence.model_dump()
 
 
 def test_answer_expectations_are_recorded_without_raising():

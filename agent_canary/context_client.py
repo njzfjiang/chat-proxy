@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 class ContextEvidence(BaseModel):
     messages: list[dict[str, Any]]
+    visible_kmlog_excerpts: dict[str, str] = Field(default_factory=dict, exclude=True)
     included_layers: list[str] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list)
     layer_status: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -43,6 +44,43 @@ def _flatten_source_ids(value: Any) -> list[str]:
 
     visit(value)
     return list(dict.fromkeys(found))
+
+
+def _visible_kmlog_excerpts(
+    packet: Any, messages: list[dict[str, Any]]
+) -> dict[str, str]:
+    if not isinstance(packet, dict):
+        return {}
+    rendered = {
+        message["content"] for message in messages
+        if isinstance(message, dict)
+        and message.get("role") == "system"
+        and isinstance(message.get("content"), str)
+    }
+    for component in packet.get("components") or []:
+        if not isinstance(component, dict) or component.get("name") != "kmlog_search":
+            continue
+        injected_ids = component.get("final_injected_ids") or []
+        excerpts: dict[str, str] = {}
+        blocks: list[str] = []
+        for item in component.get("items") or []:
+            if not isinstance(item, dict) or item.get("id") not in injected_ids:
+                continue
+            excerpt = item.get("content_preview")
+            if not isinstance(excerpt, str) or not excerpt:
+                continue
+            source_id = item["id"]
+            header = f"- id={source_id} {item.get('timestamp') or ''} {item.get('role') or ''}".strip()
+            title = item.get("title")
+            blocks.append("\n".join(
+                part for part in (header, f"  title: {title}" if title else "", f"  excerpt: {excerpt}")
+                if part
+            ))
+            excerpts[f"kmlog:{source_id}"] = excerpt
+        # Only trust provenance when the reconstructed layer is actually visible.
+        if blocks and "Retrieved chat log snippets:\n\n" + "\n\n".join(blocks) in rendered:
+            return excerpts
+    return {}
 
 
 @dataclass
@@ -118,6 +156,9 @@ class BuildContextClient:
         )
         evidence = ContextEvidence(
             messages=messages,
+            visible_kmlog_excerpts=_visible_kmlog_excerpts(
+                payload.get("context_packet"), messages
+            ),
             included_layers=included_layers,
             source_ids=source_ids,
             layer_status=layer_status,

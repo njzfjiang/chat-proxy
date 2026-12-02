@@ -133,19 +133,30 @@ def _validate_context_requirements(
         if str(value).strip()
     ]
     if required_visible_text:
-        messages = getattr(evidence, "messages", []) if evidence is not None else []
-        visible_text = "\n".join(
-            str(message.get("content") or "")
-            for message in messages
-            if isinstance(message, dict)
-            and str(message.get("role") or "").casefold() != "user"
-        )
+        locked_ids = case.get("required_source_ids") or []
+        if locked_ids:
+            excerpts = getattr(evidence, "visible_kmlog_excerpts", {})
+            visible_parts = [
+                excerpts.get(str(source_id), "") for source_id in locked_ids
+            ]
+        else:
+            visible_parts = [
+                str(message.get("content") or "")
+                for message in getattr(evidence, "messages", [])
+                if isinstance(message, dict)
+                and str(message.get("role") or "").casefold() != "user"
+            ]
         missing_visible_text = [
-            value for value in required_visible_text if value not in visible_text
+            value for value in required_visible_text
+            if not any(value in part for part in visible_parts)
         ]
         if missing_visible_text:
+            scope = (
+                f" in locked sources {', '.join(map(str, locked_ids))}"
+                if locked_ids else ""
+            )
             raise RuntimeError(
-                "Context preflight missing required visible text: "
+                f"Context preflight missing required visible text{scope}: "
                 + ", ".join(missing_visible_text)
             )
 
